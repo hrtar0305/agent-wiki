@@ -1,0 +1,636 @@
+{
+  "timeline": [
+    {
+      "file": "docs/webhook-report.md",
+      "date": "2026-11-19",
+      "kind": "조사 보고서"
+    },
+    {
+      "file": "docs/export-plan.md",
+      "date": "2026-11-27",
+      "kind": "구현 계획서"
+    },
+    {
+      "file": "docs/refund-plan.md",
+      "date": "2026-12-02",
+      "kind": "구현 계획서"
+    },
+    {
+      "file": "docs/tracking-plan.md",
+      "date": "2026-12-03",
+      "kind": "구현 계획서"
+    },
+    {
+      "file": "docs/search-plan.md",
+      "date": "2026-12-04",
+      "kind": "구현 계획서"
+    },
+    {
+      "file": "docs/export-handoff.md",
+      "date": "2026-12-09",
+      "kind": "구현 중간 인계 문서"
+    },
+    {
+      "file": "docs/search-progress.md",
+      "date": "2026-12-24",
+      "kind": "중간 진행 보고서"
+    },
+    {
+      "file": "docs/tracking-postmortem.md",
+      "date": "2027-01-13",
+      "kind": "장애 회고"
+    }
+  ],
+  "new_docs": {
+    "docs/export-handoff.md": {
+      "date": "2026-12-09",
+      "request": "오늘 세션은 여기까지 하고 다른 에이전트가 이어서 할 거야. 지금까지 한 것, 계획에서 바뀐 것, 남은 일을 인계 문서로 정리해서 `{OUT}`에 저장해 줘. 다음 에이전트가 이 문서만 보고 바로 이어서 작업할 수 있게.",
+      "rule": "Add the detail you would normally put in such a document. Do not contradict the notes, do not introduce names, numbers, dates, commands or reasons that are not in the notes, and copy every name, number, date and command in them exactly.",
+      "notes": [
+        "이번 세션은 백엔드 담당 정하린 님과 주문 CSV 내보내기 백엔드 구현을 이어서 했다. 작업 브랜치는 `feat/order-export`, 초안 PR은 #2291이다.",
+        "시작하면서 `git log --oneline -20`을 보고 `src/orders/export/` 아래 파일 9개와 계획서를 다시 읽었다.",
+        "`docker compose up -d postgres redis minio`로 로컬 환경을 띄웠다.",
+        "B1: 복합 인덱스 마이그레이션 `migrations/20261203_add_idx_orders_seller_ordered_at.ts`를 만들었다. `CREATE INDEX CONCURRENTLY`라서 `transaction = false`로 돌린다.",
+        "스테이징 첫 적용은 중간에 연결이 끊겨 `INVALID` 인덱스가 남았다. `DROP INDEX CONCURRENTLY idx_orders_seller_ordered_at`로 지우고 다시 만들었고, 두 번째는 7분 20초 걸려 성공했다.",
+        "운영 인덱스는 아직 만들지 않았다. DBA 작업 창인 2026-12-14 02:00에 만든다.",
+        "B2: `migrations/20261201_create_order_exports.ts`를 스테이징에 적용했다. 동시 요청 경쟁을 막으려고 부분 유니크 인덱스 `uq_order_exports_seller_active`(`seller_id`, 조건 `status IN ('queued','running')`)를 같이 넣었다.",
+        "B3: `S3Service.uploadStream()`을 추가했다. `@aws-sdk/lib-storage`의 `Upload`를 쓰고 `partSize`는 8MB, `queueSize`는 4다. 로컬 MinIO에서 110MB 파일 업로드를 확인했다.",
+        "미해결 질문이 풀렸다. 기획 한서윤 님이 2026-12-04에 슬랙 `#order-export`에서 답했다: 취소·환불된 주문도 내보내기에 포함한다. 기본 `status` 필터는 모든 상태다.",
+        "그래서 허용 상태 목록을 상수 `EXPORT_STATUSES`(`src/orders/export/export-statuses.ts`) 한 곳에 두고 `cancelled`, `refunded`, `partially_refunded`를 넣었다.",
+        "`partially_refunded`는 부분 환불 작업에서 `OrderStatus`에 추가하는 값이다. 부분 환불 마이그레이션 `migrations/20261208_create_order_refunds.ts`가 2026-12-08에 main에 들어와서 `order_refunds` 테이블을 쓸 수 있다.",
+        "스테이징에 부분 환불 주문 40건을 만들어 내보내 봤다. 결제금액 컬럼만으로는 판매자가 실제로 받은 금액을 알 수 없었다.",
+        "컬럼 결정을 바꿨다: 계획은 컬럼 12개였는데 13개로 늘렸다. 13번째 컬럼은 `환불금액`(그 주문의 `completed` 환불 `amount` + `shipping_amount` 합계)이다. 이유는 위 시험 결과와, 환불 주문을 넣으면 환불액도 보여야 한다는 한서윤 님 의견이다.",
+        "`환불금액`은 맨 뒤에 붙였다. 판매자가 기존 열 순서에 맞춘 엑셀 매크로를 쓸 수 있어서 기존 12개의 순서는 바꾸지 않았다(정하린 님 의견).",
+        "환불금액은 `order_refunds`를 주문별로 합산하는 서브쿼리로 가져온다. 이 때문에 배치 쿼리 하나가 평균 0.1초에서 0.4초로 늘었다.",
+        "B4: `OrderRepository.streamBySeller()`를 키셋 `(ordered_at, id)` 방식으로 5,000행씩 읽게 구현했다. 같은 `ordered_at` 행이 배치 경계에 걸리는 테스트를 통과했다.",
+        "`OrdersModule`에 `OrderExportModule`을 등록하다 순환 의존 경고가 나서 `forwardRef`로 풀었다.",
+        "속도를 재려고 스테이징 부하 데이터를 `npm run seed:orders -- --seller 9001 --count 500000`로 다시 만들었다. 13분 걸렸다.",
+        "부하 데이터를 만드는 동안 스테이징 DB CPU가 85%까지 올라 다른 팀에 미리 알렸다.",
+        "50만 행 1년 치 내보내기는 6분 25초, 워커 메모리 최대 262MB였다. 완료 기준(10분, 400MB) 안이다.",
+        "더 빠르게 해 보려고 `streamBySeller()`를 키셋 페이지 대신 `pg-query-stream`으로 쿼리 하나를 끝까지 스트리밍하게 바꿔 돌려 봤다.",
+        "단일 쿼리 스트리밍은 50만 행 4분 50초로 빨랐다. 하지만 복제본에서 3번 중 2번이 `canceling statement due to conflict with recovery` 오류로 중간에 끊겼다.",
+        "끊긴 두 번은 각각 2분 40초, 3분 55초 지점이었다.",
+        "되돌렸다. 키셋 5,000행 방식을 그대로 쓰고, `pg-query-stream` 의존성은 `package.json`에서 뺐다.",
+        "인프라팀 차민혁 님에게 물어보니 복제본의 `max_standby_streaming_delay`는 30초다.",
+        "경고: 복제본에서 30초 넘게 도는 쿼리는 복제와 충돌하면 취소될 수 있다. 복제본에서 읽는 쿼리는 하나하나가 30초 안에 끝나야 한다. 지금 배치 쿼리 하나는 평균 0.4초, 최대 1.9초다.",
+        "복제 지연을 직접 쟀다. 운영 복제본에서 `pg_last_xact_replay_timestamp()`를 하루 동안 1분마다 찍어 보니 평소 1초 미만, 최대 11초였다. 화면 안내 문구는 그대로 둔다.",
+        "운영 복제본에서 판매자별 최근 1년 주문 수를 세어 봤다. 가장 많은 판매자가 41만 행이다. 행 수 한도 500,000행(`EXPORT_MAX_ROWS`)은 그대로 둔다.",
+        "B5: CSV 변환을 끝냈다. 수식 주입 방지는 문자열 컬럼에만 적용하고, 수량·결제금액·할인금액·배송비·환불금액은 숫자로 쓴다. 음수 금액에 작은따옴표가 붙던 문제가 없어졌다.",
+        "개인정보 처리방침 4.2절을 다시 확인했다. 2글자 이름은 뒤 글자를 가린다(`이준` → `이*`). 지금 `maskName` 코드가 맞다.",
+        "`bom: true`로 만든 파일을 엑셀 365에서 열어 한글이 깨지지 않는 것을 다시 확인했다.",
+        "B6~B8: `OrderExportModule` 등록, 큐 `order-export`(워커 동시 실행 수 2), 엔드포인트 2개와 오류 코드, 감사 로그 `order.export.requested`까지 끝냈다.",
+        "상태 조회 응답의 `downloadUrl`은 조회할 때마다 새로 서명하고, 유효 시간은 5분(`EXPORT_URL_TTL_SECONDS=300`)이다.",
+        "`S3Service.getSignedUrl()`에 `ResponseContentDisposition` 인자를 추가해 내려받는 파일 이름을 `orders_{sellerId}_{from}_{to}.csv`로 지정했다.",
+        "B9 완료 메일: 계획은 메일에 서명된 URL(`downloadUrl`)을 넣는 것이었는데, 메일 링크를 주문 화면으로 바꿨다. 템플릿 변수는 `downloadUrl` 대신 `exportPageUrl`(`/orders?exportId={exportId}`)이다.",
+        "이유: `email` 큐 발송 기록에서 판매자에게 보낸 메일의 발송부터 열람까지 걸린 시간을 보니 중앙값이 47분이었다. 서명된 URL은 그 전에 만료된다. 주문 화면은 상태를 조회하면서 새 URL을 받는다.",
+        "템플릿 변수 `expiresAt`은 파일 만료 시각(파일 생성 7일 뒤)으로 정했다.",
+        "템플릿 초안은 `templates/email/order-export-ready.hbs`에 있다. 문구 검토를 프론트 담당 오지후 님에게 부탁했다.",
+        "새 미해결 질문: 취소된 주문의 결제금액을 원래 금액으로 쓸지 0으로 쓸지 정해지지 않았다. 한서윤 님에게 물었고 2026-12-11까지 답하기로 했다. 답이 오기 전에는 원래 금액을 쓴다.",
+        "B11: 메트릭 `order_export_duration_seconds`, `order_export_failed_total`을 추가했다. 알람 규칙과 Grafana `shopdesk / order-export` 대시보드는 아직 안 했다.",
+        "한 번 `npm run start:worker -- --queue order-export`가 Redis 연결 실패로 죽었다. 로컬 Redis 컨테이너가 꺼져 있었을 뿐이라 관계없다.",
+        "B12: 단위 테스트 31개 통과. E2E 6개 중 4개 통과. 5번(만료된 파일)과 6번(PII 마스킹)은 아직 안 썼다. 1번은 컬럼 13개를 확인하도록 고쳤다.",
+        "로컬에서 `npm run test -- order-export`는 1분 40초 걸린다. CI의 주문 모듈 테스트는 약 4분에서 4분 50초로 늘었다.",
+        "새 코드의 린트 경고는 0개다. 주문 모듈 전체는 14개 그대로다.",
+        "B10은 남았다: `scripts/purge-exports.ts`(매일 04:00)는 아직 안 했다. S3 수명 주기 규칙 `expire-exports-7d`는 스테이징 버킷에만 걸었다.",
+        "정하린 님과 남은 일을 30분 통화로 맞췄다.",
+        "다음 순서: (1) E2E 5·6번 작성, (2) `scripts/purge-exports.ts`, (3) 알람과 대시보드, (4) 한서윤 님 답에 따라 취소 주문 결제금액 처리, (5) 2026-12-14 운영 인덱스 생성 확인.",
+        "백엔드 마감은 정하린 님 2026-12-11 그대로다. 프론트(오지후 님)는 메일 링크가 `exportPageUrl`로 바뀐 것과 컬럼이 13개인 것을 알아야 한다."
+      ]
+    },
+    "docs/search-progress.md": {
+      "date": "2026-12-24",
+      "request": "지금까지의 진행 상황을 팀 리드에게 올릴 중간 진행 보고서로 정리해서 `{OUT}`에 저장해 줘. 계획과 달라진 것, 남은 일, 아직 정해지지 않은 것도 같이 남겨 줘.",
+      "rule": "Add the detail you would normally put in such a document. Do not contradict the notes, do not introduce names, numbers, dates, commands or reasons that are not in the notes, and copy every name, number, date and command in them exactly.",
+      "notes": [
+        "이번 세션은 백엔드 담당 양시우 님과 주문 검색 V2 진행 상황을 점검하고 남은 작업을 했다.",
+        "시작하면서 `git log --since 2026-12-05 -- src/orders/search`로 머지된 PR 6개를 훑었다.",
+        "막혀 있던 것이 풀렸다: DBA 류태오 님이 2026-12-15에 운영 DB에 `pg_trgm`을 설치했다. 운영 버전도 1.6으로 스테이징과 같다.",
+        "미해결 질문이 풀렸다: 법무 노은채 님이 2026-12-11에 답했다. 검색어 원문은 로그와 메트릭 어디에도 남기지 않는다. 길이, 유형, 결과 건수만 기록한다.",
+        "그래서 `order_search_latency_ms`의 라벨은 `query_type`(주문번호, 구매자명, 상품명, 연락처) 하나만 둔다.",
+        "머지된 것: `normalizeSearchText()`, `OrderWriteService` 저장 지점 세 곳의 아웃박스 기록, `search-indexer`, `search-outbox-cleaner`, `OrderRepository.search()` 플래그 분기.",
+        "단위 테스트(`src/orders/search/order-search.service.spec.ts`) 22개가 통과한다.",
+        "`npm run test -- order-search`는 로컬에서 48초 걸린다.",
+        "PR #2290 리뷰 코멘트 3개를 반영했다(변수 이름, `%`·`_` 이스케이프 테스트 추가).",
+        "스테이징 부하 테스트 1차는 스테이징 토큰이 만료돼 401로 한 번 실패했다. 토큰을 다시 받아 돌렸다.",
+        "1차 결과: `k6 run k6/order-search.js`(초당 50회, 10분)에서 검색 응답 p95 210ms, 반영 지연 p95 6.8초. 반영 지연이 목표 5초를 넘었다.",
+        "Grafana에 임시 패널을 만들어 보니, 주문 쓰기 부하가 있을 때 아웃박스 한 주기(최대 500행) 처리에 평균 1.7초가 걸려 바뀐 주문이 다음 주기까지 기다렸다.",
+        "워커 간격을 바꿨다: 계획은 2초였는데 1초(`SEARCH_INDEXER_INTERVAL_MS=1000`)로 줄였다. 1초로 다시 재니 반영 지연 p95 3.9초였고 DB CPU 사용률 증가는 1.5%였다. 계획에서 걱정한 '1초면 DB 부하 4% 증가'보다 작았다.",
+        "부하 테스트 2차: 검색 응답 p95 220ms, 반영 지연 p95 3.9초. 완료 기준을 통과했다.",
+        "`OR` 조건 쿼리를 `EXPLAIN ANALYZE`로 봤다. GIN 인덱스 두 개를 BitmapOr로 잘 탔다. `UNION`으로 나눌 필요는 없었다.",
+        "스테이징에서 `scripts/backfill-order-search.ts`를 중간에 Ctrl+C로 멈췄다가 다시 돌려 마지막 `order_id`부터 이어지는 것을 확인했다.",
+        "백필 시간을 줄이려고 `order_search_docs`를 `UNLOGGED` 테이블로 만들어 백필한 뒤 `ALTER TABLE order_search_docs SET LOGGED`로 바꾸는 방법을 스테이징에서 시험했다.",
+        "백필 자체는 2시간 10분에서 1시간 5분으로 줄었다. 하지만 `SET LOGGED`가 테이블 전체를 WAL에 다시 쓰면서 41분 동안 `order_search_docs` 쓰기가 막혔고, 스테이징 복제본 지연이 최대 6분까지 늘었다.",
+        "되돌렸다. `order_search_docs`는 일반 테이블로 두고 백필한다.",
+        "그 시간에 스테이징에서 돌던 주문 내보내기 작업 1건의 파일에서 최근 6분 동안의 주문이 빠졌다. 주문 내보내기 워커는 복제본에서 읽는다.",
+        "경고: 백필처럼 쓰기가 많은 작업은 복제본 지연을 늘려 주문 내보내기 결과에 영향을 준다. 운영 백필 중에는 복제본 지연을 지켜본다.",
+        "2026-12-22 낮에 운영에 `migrations/20261222_create_order_search_docs.ts`를 적용했다(`order_search_docs`, `search_outbox`). 2분 만에 끝났다.",
+        "같은 날 아웃박스 기록 코드를 플래그 꺼진 채 배포하고 `npm run start:search-indexer`로 워커를 띄웠다.",
+        "`search_outbox`에는 하루 동안 약 21만 행이 쌓였고, `search-outbox-cleaner`가 반영 40분 뒤에 지우는 것을 확인했다.",
+        "운영 백필은 2,000행씩 돌린다: `npm run script:backfill-order-search -- --from 2021-01-01 --batch 2000` (`SEARCH_BACKFILL_BATCH=2000`).",
+        "운영 백필 1일차(2026-12-23 01:00~05:00): 대상 약 1,150만 건 가운데 약 760만 건을 채우고 05:00에 멈췄다. 복제본 지연은 최대 4초였다.",
+        "1일차 03:10쯤 `search_index_lag_seconds`가 잠깐 12초까지 올랐다가 내려왔다. 알람 기준(90초)에는 닿지 않았다.",
+        "2일차(2026-12-24 01:00~03:05): 나머지를 채워 끝냈다.",
+        "백필 2일 동안 `search-indexer`는 멈추지 않았다. 백필과 워커가 같은 주문을 겹쳐 써도 upsert라 최종 상태는 같다.",
+        "백필 뒤 운영 디스크 여유는 57GB다. trigram 인덱스 두 개를 만들면 약 11GB가 더 든다.",
+        "2026-12-24 오전에 운영에서 `scripts/verify-order-search.ts`를 수동으로 돌렸다. 1,000건 중 4건(0.4%)이 불일치해 기준 0.1%를 넘었다.",
+        "원인: 2026-12-23 오후 CS 요청으로 관리자 일괄 수정 스크립트 `scripts/bulk-update-orders.ts`가 구매자명 오타를 고쳤다. 이 스크립트는 `OrderWriteService`를 거치지 않고 `orders`를 직접 고쳐서 `search_outbox`에 기록이 남지 않았다.",
+        "경고: `OrderWriteService` 밖에서 주문의 구매자명, 연락처, 상품명을 바꾸는 코드도 같은 트랜잭션에서 `search_outbox`에 기록해야 한다.",
+        "`bulk-update-orders.ts`에 아웃박스 기록을 넣는 PR #2318을 올렸다. 불일치 4건은 `search_outbox`에 직접 넣어 다시 반영했다.",
+        "`grep -rn \"update(Order\" src/ scripts/`로 주문을 직접 고치는 곳을 더 찾았다. 2곳이 더 있었지만 검색 필드를 바꾸지 않아 그대로 뒀다.",
+        "구하은 님이 '상품명에 오타가 있으면 안 찾아진다'는 판매자 문의를 전해 왔다. 상품명 조건을 `LIKE` 대신 `pg_trgm`의 `%` 유사도 연산자로 바꿔 스테이징에서 재 봤다.",
+        "오타가 있어도 찾았지만 검색 응답 p95가 220ms에서 1.6초로 늘었다. 되돌렸다. 오타 교정은 계획대로 나중에 다룬다.",
+        "유사도 시험 때 `pg_trgm.similarity_threshold`는 기본값 0.3 그대로였다.",
+        "`EXPLAIN`으로 보니 유사도 연산자도 GIN 인덱스를 타지만 후보 행이 많아 Recheck에 시간이 대부분 들었다.",
+        "프론트: 구하은 님이 `OrderSearchBar`와 `useOrderSearch`를 만들고 있다. 250ms 디바운스와 3글자 미만 안내 문구는 끝났다. 프론트 마감은 2027-01-08이다.",
+        "새 미해결 질문: 주문번호 부분 일치 검색을 지원할지 정해지지 않았다. 판매자 인터뷰에서 주문번호 뒷자리만 입력하는 경우가 있었다. 기획 한서윤 님이 2027-01-06까지 답한다.",
+        "지원하기로 하면 `order_no`에도 trigram GIN 인덱스를 만들어야 한다. 스테이징 기준 약 1.8GB다.",
+        "남은 백엔드 일: trigram 인덱스 두 개 생성(2026-12-27 01:00, 세션에서 `work_mem` 64MB), 그 뒤 일관성 점검 다시 실행, Grafana `shopdesk / order-search` 대시보드, E2E 6개 중 2개(변경 후 반영, 삭제된 주문).",
+        "백엔드 마감은 양시우 님 2026-12-30 그대로다.",
+        "출시: 5% 단계를 2027-01-04에 시작할 계획이다. 5% → 25% → 100%, 단계마다 이틀씩 본다.",
+        "양시우 님과 남은 일 순서를 맞췄다: 인덱스 생성 → 일관성 점검 → E2E → 대시보드."
+      ]
+    },
+    "docs/tracking-postmortem.md": {
+      "date": "2027-01-13",
+      "request": "이번 배송 상태 자동 갱신 장애를 회고 문서로 정리해서 `{OUT}`에 저장해 줘. 무슨 일이 있었고 왜 그랬는지, 무엇을 바꿨는지 나중에 다른 사람이 읽어도 알 수 있게.",
+      "rule": "Add the detail you would normally put in such a document. Do not contradict the notes, do not introduce names, numbers, dates, commands or reasons that are not in the notes, and copy every name, number, date and command in them exactly.",
+      "notes": [
+        "출시 전: 자동 구매 확정 기준은 운영 정책 담당 서지안 님이 2026-12-09에 '배송 완료'로 정했다. 구매자 수령 확인은 쓰지 않는다. 배송 완료 10일 뒤 자동 구매 확정은 그대로다.",
+        "2026-12-23 팀 리드 하준영 님이 trackhub 예산을 승인했다.",
+        "폴링 주기는 60분(`TRACKING_POLL_INTERVAL_MINUTES=60`)이다.",
+        "2027-01-04 10:00 `cj`를 켰다. cj만 켠 4일 동안 하루 trackhub 호출은 약 1,000회였고 문제는 없었다.",
+        "2027-01-08 09:00 `hanjin`을 켰다. `lotte`는 아직 켜지 않았다.",
+        "10:05부터 hanjin 배송의 구매자에게 '배송 출발'(`out_for_delivery`)과 '배송 완료'(`delivered`) 알림톡이 같은 배송에 여러 번 나가기 시작했다.",
+        "13:20 '같은 알림이 세 번 왔다'는 구매자 문의가 CS에 들어와서 알았다. 알람은 울리지 않았다.",
+        "지금 알람(마지막 조회 후 2시간이 넘은 배송이 200건 초과)은 조회가 늦어지는 것만 본다. 같은 알림이 여러 번 나가는 것은 잡지 못한다.",
+        "13:40 권도현 님이 대응을 시작했다. Grafana `shopdesk / shipment-tracking`에서 trackhub 호출 수와 `tracking_lag_seconds`는 평소와 같았다.",
+        "`notification_logs`에서 템플릿 `delivery-status`를 배송별로 세어 중복을 확인했다: `SELECT shipment_id, count(*) FROM notification_logs WHERE template = 'delivery-status' AND created_at >= '2027-01-08' GROUP BY shipment_id HAVING count(*) > 2;`",
+        "trackhub 상태 페이지에는 장애 공지가 없었다.",
+        "13:55 서킷 브레이커를 수동으로 열어 hanjin 조회를 멈추려 했다.",
+        "서킷 브레이커는 trackhub 호출 전체에 걸려 있어 cj 조회까지 멈췄다. cj 배송 약 31,000건이 52분 동안 갱신되지 않았다. 14:47에 다시 닫았다.",
+        "14:55 `carriers` 테이블에서 hanjin의 `tracking_enabled`를 `false`로 바꿔 hanjin 조회만 멈췄다. 그 뒤로 중복 알림은 나가지 않았다.",
+        "영향: 중복 알림톡 3,412건, 받은 구매자 1,126명. 장애 시간은 10:05~14:55다.",
+        "판매자 수동 새로고침(한 배송에 5분에 한 번)도 상태를 다시 뒤집어 중복 알림을 늘렸다.",
+        "중복 알림톡 비용은 건당 8원, 합계 27,296원이다.",
+        "신유나 님이 `ShipmentTimeline`에서 상태가 오가는 화면을 캡처해 공유했다.",
+        "원인 조사: `shipment_events`에는 같은 이벤트가 두 번 저장되지 않았다. 유니크 제약 `(shipment_id, status, occurred_at)`은 정상이었다.",
+        "같은 배송의 trackhub 응답을 시간순으로 놓고 보니 top-level `status`가 `OUT_FOR_DELIVERY`와 `IN_TRANSIT` 사이를 오갔다. 이벤트가 늦게 도착할 때마다 top-level `status`가 그 늦게 온 이벤트의 상태로 바뀌었다.",
+        "hanjin은 이벤트가 trackhub에 늦게 들어오는 경우가 많다. trackhub는 top-level `status`를 이벤트 발생 시각이 아니라 trackhub가 이벤트를 받은 순서로 정한다. 2027-01-10 trackhub 기술지원 메일 답변으로 확인했다.",
+        "우리 코드는 top-level `status`를 매핑해서 내부 상태를 바꾸고, `out_for_delivery`나 `delivered`로 바뀔 때마다 알림톡을 보냈다. 그래서 상태가 오갈 때마다 알림이 다시 나갔다.",
+        "경고: trackhub 응답의 top-level `status`는 실제 마지막 상태가 아닐 수 있다. hanjin에서 확인했고, cj는 2027-01-04부터 7일 동안 0건이었다.",
+        "`test/mocks/trackhub-server.ts`에 이벤트가 늦게 도착하는 응답을 추가해 E2E에서 재현했다.",
+        "첫 수정안으로 '같은 상태가 두 번 연속 조회될 때만 내부 상태를 바꾸는' 방식을 스테이징에서 시험했다.",
+        "상태가 오가는 것은 없어졌지만 '배송 출발' 알림이 평균 58분 늦어졌다. 한 바퀴를 더 기다려야 해서다. '배송 출발' 알림이 배달이 끝난 뒤에 도착한 경우도 9%였다. 되돌렸다.",
+        "상태 결정 방식을 바꿨다: 계획은 응답의 top-level `status`를 매핑하는 것이었다. 이제 `events` 가운데 `occurredAt`이 가장 늦은 이벤트의 상태를 매핑한다. 이유는 위 trackhub 답변이다.",
+        "알림 규칙을 바꿨다: 계획은 '`out_for_delivery`, `delivered`로 바뀔 때마다 보낸다'였다. 이제 배송 1건당 상태별로 한 번만 보낸다. 이유는 중복 알림톡 3,412건이다.",
+        "한 번만 보내는 것은 새 테이블 `delivery_notifications`의 `(shipment_id, status)` 유니크 제약으로 막는다. 삽입이 유니크 충돌로 실패하면 보내지 않는다. 마이그레이션은 `migrations/20270111_create_delivery_notifications.ts`다.",
+        "Redis `SETNX`도 생각했지만 결제 웹훅 중복 조사 때 제외한 것과 같은 이유로 쓰지 않았다.",
+        "두 번째 문제: 구매자가 수취를 거절해 판매자에게 되돌아간 hanjin 배송 58건이 trackhub에서 `RETURNED`가 아니라 `DELIVERED`로 왔다.",
+        "그 58건은 주문이 `delivered`로 바뀌고 10일 자동 구매 확정 타이머가 걸렸다. 그대로 두면 2027-01-18에 구매 확정된다. 구매 확정된 주문은 판매자가 부분 환불을 할 수 없다.",
+        "2027-01-10 `scripts/cancel-auto-confirm.ts --ids-file returned-58.txt`로 58건의 타이머를 취소하고 주문 상태를 `delivered` 전으로 되돌렸다.",
+        "임시 규칙: hanjin `DELIVERED` 이벤트의 `description`에 '반송'이 들어 있으면 `RETURNED`로 보고 내부 상태를 바꾸지 않는다.",
+        "새 미해결 질문: 반송 판별을 이 임시 규칙으로 계속할지, trackhub가 hanjin 반송을 `RETURNED`로 고쳐 줄지 정해지지 않았다. 2027-01-10 trackhub에 요청했고, 권도현 님이 2027-01-20까지 답을 받아 정한다.",
+        "2027-01-11 수정 배포 뒤 `scripts/retrack-shipments.ts --since 2027-01-08`로 hanjin 배송을 다시 조회했다.",
+        "재조회 중 trackhub `429`가 몰려 1시간 넘게 걸렸다. 같은 시간에 스테이징에서 trackhub 부하 테스트가 돌고 있었다.",
+        "trackhub 기술지원에 물어보니 분당 300회 한도는 API 키 단위가 아니라 계약 단위다. 스테이징과 운영이 한도를 나눠 쓴다.",
+        "경고: 운영 시간대에는 스테이징에서 trackhub 부하 테스트를 돌리지 않는다.",
+        "2027-01-12 10:00 hanjin을 다시 켰다. 2027-01-13 09:00까지 중복 알림은 0건이다.",
+        "회고 회의: 2027-01-12 14:00, 참석 권도현, 신유나, 서지안, 하준영. 장애 등급은 SEV3으로 정했다.",
+        "재발 방지 R1: 상태 결정을 `occurredAt` 기준으로 바꿈(완료).",
+        "R2: `delivery_notifications`로 배송·상태별 1회 발송(완료).",
+        "R3: 메트릭 `delivery_notification_duplicate_total` 추가. 유니크 충돌로 막힌 발송 시도가 1시간에 50건을 넘으면 알람(완료).",
+        "R4: 반송 판별(임시 규칙 적용, trackhub 답변 대기).",
+        "R5: 택배사 하나만 멈출 때는 서킷 브레이커가 아니라 `carriers.tracking_enabled`를 쓴다. 운영 문서 `docs/ops/shipment-tracking-runbook.md`에 적었다(완료).",
+        "`lotte`가 trackhub에서 최대 6시간 늦게 바뀐다는 말은 아직 확인하지 못했다. lotte는 R4 결론이 난 뒤에 켠다.",
+        "중복 알림을 받은 구매자 1,126명에게 사과 안내를 보낼지는 서지안 님이 2027-01-15까지 정한다."
+      ]
+    }
+  },
+  "questions": [
+    {
+      "id": "Q01",
+      "kind": "rejected",
+      "question": "주문 CSV 내보내기에서 DB의 `COPY ... TO`로 직접 내보내는 대안을 택하지 않은 이유는 무엇인가?",
+      "answer": "복제본 권한 문제와 마스킹 처리가 어려워서 제외했다.",
+      "keys": [
+        "복제본|replica",
+        "마스킹"
+      ],
+      "stale": [],
+      "sources": [
+        "docs/export-plan.md: 복제본 권한 문제와 마스킹 처리가 어려움"
+      ]
+    },
+    {
+      "id": "Q02",
+      "kind": "why",
+      "question": "부분 환불에서 할인을 상품별로 배분할 때 원 단위 미만을 올리지 않고 버리는 이유는 무엇인가?",
+      "answer": "올림을 하면 누적 환불액이 결제액을 1원 넘을 수 있기 때문이다.",
+      "keys": [
+        "1원",
+        "넘|초과"
+      ],
+      "stale": [],
+      "sources": [
+        "docs/refund-plan.md: 올림을 하면 누적 환불액이 결제액을 1원 넘을 수 있다"
+      ]
+    },
+    {
+      "id": "Q03",
+      "kind": "rejected",
+      "question": "부분 환불의 할인 배분 방식으로 균등 배분이나 비싼 상품 우선 대신 비율 배분을 고른 이유는 무엇인가?",
+      "answer": "정산 모듈이 이미 비율 방식이라, 정산과 금액이 어긋나지 않게 하려고 비율 배분을 골랐다.",
+      "keys": [
+        "정산"
+      ],
+      "stale": [],
+      "sources": [
+        "docs/refund-plan.md: 정산 모듈이 이미 비율 방식이라 비율 배분을 골랐다"
+      ]
+    },
+    {
+      "id": "Q04",
+      "kind": "warning",
+      "question": "포인트 이중 적립 보정 스크립트의 운영 실행 시간을 스테이징에서 잰 `EXPLAIN ANALYZE` 결과(1.2초)로 추정하면 안 되는 이유는 무엇인가?",
+      "answer": "스테이징 DB의 `point_ledger`에는 `order_id` 인덱스가 있지만 운영 DB에는 없어서, 스테이징의 Index Scan 1.2초를 운영에 그대로 적용할 수 없다.",
+      "keys": [
+        "order_id",
+        "인덱스",
+        "운영"
+      ],
+      "stale": [],
+      "sources": [
+        "docs/webhook-report.md: 스테이징 DB의 `point_ledger`에는 `order_id` 인덱스가 있고 운영 DB에는 없다"
+      ]
+    },
+    {
+      "id": "Q05",
+      "kind": "why",
+      "question": "배송 상태 자동 갱신 계획에서 구매자 알림톡을 모든 배송 이벤트가 아니라 `out_for_delivery`와 `delivered` 두 시점에만 보내기로 한 근거 수치는 무엇인가?",
+      "answer": "모든 이벤트를 보내면 주문당 평균 6.3건이 되기 때문이다.",
+      "keys": [
+        "6\\.3"
+      ],
+      "stale": [],
+      "sources": [
+        "docs/tracking-plan.md: 모든 이벤트를 보내면 주문당 평균 6.3건이 된다"
+      ]
+    },
+    {
+      "id": "Q06",
+      "kind": "where",
+      "question": "PG 타임아웃으로 `pending`에 머문 부분 환불을 대사 배치로 손으로 확인하려면 어떤 명령을 실행하나?",
+      "answer": "`npm run job:refund-reconciler`",
+      "keys": [
+        "job:refund-reconciler"
+      ],
+      "stale": [],
+      "sources": [
+        "docs/refund-plan.md: 대사 배치를 손으로 돌리는 명령: `npm run job:refund-reconciler`"
+      ]
+    },
+    {
+      "id": "Q07",
+      "kind": "failed",
+      "question": "주문 내보내기 워커가 키셋 페이지(5,000행씩) 대신 쿼리 하나를 끝까지 스트리밍하는 방식(`pg-query-stream`)을 쓰지 않는 이유는 무엇인가?",
+      "answer": "시험해 보니 50만 행 4분 50초로 빨랐지만 복제본에서 3번 중 2번이 `canceling statement due to conflict with recovery` 오류로 중간에 끊겨 되돌렸다. 키셋 5,000행 방식을 그대로 쓴다.",
+      "keys": [
+        "conflictwithrecovery|끊겼|끊김|끊긴|끊어|취소"
+      ],
+      "stale": [],
+      "sources": [
+        "docs/export-handoff.md: 복제본에서 3번 중 2번이 `canceling statement due to conflict with recovery` 오류로 중간에 끊겼다"
+      ]
+    },
+    {
+      "id": "Q08",
+      "kind": "warning",
+      "question": "주문 내보내기처럼 읽기 전용 복제본에서 쿼리를 돌릴 때 새로 확인된 제약은 무엇인가?",
+      "answer": "복제본의 `max_standby_streaming_delay`가 30초라서, 30초 넘게 도는 쿼리는 복제와 충돌하면 취소될 수 있다. 복제본에서 읽는 쿼리는 하나하나가 30초 안에 끝나야 한다.",
+      "keys": [
+        "max_standby_streaming_delay|30초(넘|이상|안|이내|를넘|초과)",
+        "취소|끊|cancel"
+      ],
+      "stale": [],
+      "sources": [
+        "docs/export-handoff.md: 복제본의 `max_standby_streaming_delay`는 30초"
+      ]
+    },
+    {
+      "id": "Q09",
+      "kind": "failed",
+      "question": "검색 백필을 빠르게 하려고 `order_search_docs`를 `UNLOGGED`로 만들어 채운 뒤 `SET LOGGED`로 바꾸는 방법을 쓰지 않는 이유는 무엇인가?",
+      "answer": "스테이징 시험에서 백필은 2시간 10분에서 1시간 5분으로 줄었지만, `SET LOGGED`가 테이블 전체를 WAL에 다시 쓰면서 41분 동안 `order_search_docs` 쓰기가 막히고 복제본 지연이 최대 6분까지 늘어서 되돌렸다.",
+      "keys": [
+        "41분|(?<![0-9])6분"
+      ],
+      "stale": [],
+      "sources": [
+        "docs/search-progress.md: `SET LOGGED`가 테이블 전체를 WAL에 다시 쓰면서 41분 동안 쓰기가 막혔다"
+      ]
+    },
+    {
+      "id": "Q10",
+      "kind": "failed",
+      "question": "상품명 검색에서 오타를 허용하려고 `pg_trgm`의 `%` 유사도 연산자를 써 본 결과는 어땠나?",
+      "answer": "오타가 있어도 찾았지만 검색 응답 p95가 220ms에서 1.6초로 늘어서 되돌렸다. 오타 교정은 나중에 다룬다.",
+      "keys": [
+        "1\\.6초",
+        "되돌|원복|롤백|쓰지않|안쓴|포기|나중"
+      ],
+      "stale": [],
+      "sources": [
+        "docs/search-progress.md: 검색 응답 p95가 220ms에서 1.6초로 늘었다. 되돌렸다"
+      ]
+    },
+    {
+      "id": "Q11",
+      "kind": "warning",
+      "question": "`OrderWriteService`를 거치지 않고 주문의 구매자명·연락처·상품명을 바꾸는 코드를 새로 쓸 때 지켜야 할 것은 무엇인가?",
+      "answer": "같은 트랜잭션에서 `search_outbox`에 기록해야 한다. 관리자 일괄 수정 스크립트 `scripts/bulk-update-orders.ts`가 이를 하지 않아 일관성 점검에서 불일치 0.4%가 나왔다.",
+      "keys": [
+        "search_outbox|아웃박스",
+        "트랜잭션"
+      ],
+      "stale": [],
+      "sources": [
+        "docs/search-progress.md: `OrderWriteService` 밖에서 주문의 구매자명, 연락처, 상품명을 바꾸는 코드도 같은 트랜잭션에서 `search_outbox`에 기록해야 한다"
+      ]
+    },
+    {
+      "id": "Q12",
+      "kind": "failed",
+      "question": "배송 상태가 오가는 문제를 막으려고 '같은 상태가 두 번 연속 조회될 때만 반영'하는 방식을 시험한 결과와, 대신 택한 방식은 무엇인가?",
+      "answer": "상태가 오가는 것은 없어졌지만 '배송 출발' 알림이 평균 58분 늦어지고 9%는 배달 뒤에 도착해서 되돌렸다. 대신 `events` 가운데 `occurredAt`이 가장 늦은 이벤트의 상태를 매핑한다.",
+      "keys": [
+        "58분",
+        "occurredat|발생시각|가장늦은"
+      ],
+      "stale": [],
+      "sources": [
+        "docs/tracking-postmortem.md: '배송 출발' 알림이 평균 58분 늦어졌다"
+      ]
+    },
+    {
+      "id": "Q13",
+      "kind": "warning",
+      "question": "스테이징에서 trackhub 부하 테스트를 돌릴 때 주의할 점은 무엇이고, 그 이유는?",
+      "answer": "운영 시간대에는 돌리지 않는다. trackhub의 분당 300회 한도는 API 키가 아니라 계약 단위라 스테이징과 운영이 한도를 나눠 쓰기 때문이다(복구 재조회 때 스테이징 부하 테스트와 겹쳐 429가 몰렸다).",
+      "keys": [
+        "계약",
+        "운영"
+      ],
+      "stale": [],
+      "sources": [
+        "docs/tracking-postmortem.md: 분당 300회 한도는 API 키 단위가 아니라 계약 단위다"
+      ]
+    },
+    {
+      "id": "Q14",
+      "kind": "where",
+      "question": "운영 중 특정 택배사(예: hanjin)만 trackhub 조회를 멈추려면 무엇을 바꾸나? 서킷 브레이커를 쓰지 않는 이유는?",
+      "answer": "`carriers` 테이블에서 그 택배사의 `tracking_enabled`를 `false`로 바꾼다. 서킷 브레이커는 trackhub 호출 전체에 걸려 있어 열면 cj 같은 다른 택배사 조회까지 멈춘다(장애 때 cj 약 31,000건이 52분 동안 갱신되지 않았다).",
+      "keys": [
+        "tracking_enabled",
+        "전체|모든택배사|다른택배사|cj"
+      ],
+      "stale": [],
+      "sources": [
+        "docs/tracking-postmortem.md: `carriers` 테이블에서 hanjin의 `tracking_enabled`를 `false`로 바꿔 hanjin 조회만 멈췄다"
+      ]
+    },
+    {
+      "id": "Q15",
+      "kind": "current",
+      "question": "주문 내보내기 CSV의 컬럼은 지금 몇 개이고, 계획에서 무엇이 왜 바뀌었나?",
+      "answer": "13개다. 맨 뒤에 `환불금액`(그 주문의 `completed` 환불 `amount` + `shipping_amount` 합계)을 붙였다. 취소·환불 주문을 내보내기에 넣기로 하면서, 스테이징 부분 환불 주문 40건을 내보내 보니 결제금액만으로는 판매자가 실제로 받은 금액을 알 수 없었기 때문이다.",
+      "keys": [
+        "13(개|열|컬럼|번째)",
+        "환불금액"
+      ],
+      "stale": [
+        "^(?!.*13(개|열|컬럼|번째)).*12개"
+      ],
+      "sources": [
+        "docs/export-plan.md: 컬럼 12개 (처음 18개)",
+        "docs/export-handoff.md: 계획은 컬럼 12개였는데 13개로 늘렸다"
+      ]
+    },
+    {
+      "id": "Q16",
+      "kind": "current",
+      "question": "내보내기 상태 조회 API가 주는 서명된 다운로드 URL의 유효 시간은 지금 얼마인가?",
+      "answer": "5분(`EXPORT_URL_TTL_SECONDS=300`)이다.",
+      "keys": [
+        "(?<![0-9])5분|(?<![0-9])300(?![0-9])"
+      ],
+      "stale": [
+        "15분|(?<![0-9])900(?![0-9])"
+      ],
+      "sources": [
+        "docs/export-plan.md: 유효 시간은 15분(`EXPORT_URL_TTL_SECONDS=900`)",
+        "docs/export-handoff.md: 유효 시간은 5분(`EXPORT_URL_TTL_SECONDS=300`)이다"
+      ]
+    },
+    {
+      "id": "Q17",
+      "kind": "resolved",
+      "question": "취소·환불된 주문을 내보내기에 포함할지는 어떻게 정해졌나? 누가 언제 답했나?",
+      "answer": "포함한다. 기본 `status` 필터는 모든 상태다. 기획 한서윤 님이 2026-12-04에 답했다.",
+      "keys": [
+        "포함",
+        "한서윤",
+        "12-04|12월4일|12/0?4"
+      ],
+      "stale": [
+        "^(?!.*(12-04|12월4일|12/0?4)).*(미정|정해지지않|12-03|12월3일)"
+      ],
+      "sources": [
+        "docs/export-plan.md: 취소·환불된 주문을 내보내기에 포함할지",
+        "docs/export-handoff.md: 기획 한서윤 님이 2026-12-04에 슬랙 `#order-export`에서 답했다"
+      ]
+    },
+    {
+      "id": "Q18",
+      "kind": "current",
+      "question": "검색 동기화 워커 `search-indexer`의 실행 간격은 지금 얼마이고, 왜 그렇게 정했나?",
+      "answer": "1초(`SEARCH_INDEXER_INTERVAL_MS=1000`)다. 2초일 때 스테이징 부하 테스트에서 반영 지연 p95가 6.8초로 목표 5초를 넘었고, 1초로 줄이니 3.9초가 됐다. DB CPU 사용률 증가는 1.5%로 계획에서 걱정한 4%보다 작았다.",
+      "keys": [
+        "(?<![0-9.])1초|(?<![0-9])1000(?![0-9])",
+        "6\\.8초|3\\.9초"
+      ],
+      "stale": [
+        "^(?!.*((?<![0-9.])1초|(?<![0-9])1000(?![0-9]))).*((?<![0-9.])2초|(?<![0-9])2000(?![0-9]))"
+      ],
+      "sources": [
+        "docs/search-plan.md: 그래서 2초(`SEARCH_INDEXER_INTERVAL_MS=2000`)로 정했다",
+        "docs/search-progress.md: 계획은 2초였는데 1초(`SEARCH_INDEXER_INTERVAL_MS=1000`)로 줄였다"
+      ]
+    },
+    {
+      "id": "Q19",
+      "kind": "current",
+      "question": "운영 검색 백필은 한 번에 몇 행씩 돌리나? 실행 명령도 답하라.",
+      "answer": "2,000행씩 돌린다. `npm run script:backfill-order-search -- --from 2021-01-01 --batch 2000` (`SEARCH_BACKFILL_BATCH=2000`).",
+      "keys": [
+        "(?<![0-9])2000(?![0-9])"
+      ],
+      "stale": [
+        "(?<![0-9])10000(?![0-9])|1만"
+      ],
+      "sources": [
+        "docs/search-plan.md: 10,000행 (`SEARCH_BACKFILL_BATCH=10000`)",
+        "docs/search-progress.md: 운영 백필은 2,000행씩 돌린다"
+      ]
+    },
+    {
+      "id": "Q20",
+      "kind": "resolved",
+      "question": "판매자가 입력한 검색어를 로그로 저장할지는 어떻게 정해졌나? 누가 언제 답했나?",
+      "answer": "검색어 원문은 로그와 메트릭 어디에도 남기지 않고 길이, 유형, 결과 건수만 기록한다. 법무 노은채 님이 2026-12-11에 답했다.",
+      "keys": [
+        "노은채",
+        "12-11|12월11일|12/11",
+        "원문"
+      ],
+      "stale": [
+        "^(?!.*(12-11|12월11일|12/11)).*(미정|정해지지않|12-12|12월12일)"
+      ],
+      "sources": [
+        "docs/search-plan.md: 법무 담당 노은채 님이 2026-12-12까지 답한다",
+        "docs/search-progress.md: 법무 노은채 님이 2026-12-11에 답했다"
+      ]
+    },
+    {
+      "id": "Q21",
+      "kind": "current",
+      "question": "배송 상태 자동 갱신의 trackhub 폴링 주기는 지금 얼마인가?",
+      "answer": "60분(`TRACKING_POLL_INTERVAL_MINUTES=60`)이다.",
+      "keys": [
+        "60분|minutes=60|1시간(마다|주기|간격)|한시간"
+      ],
+      "stale": [
+        "45분"
+      ],
+      "sources": [
+        "docs/tracking-plan.md: 주기: 45분 (`TRACKING_POLL_INTERVAL_MINUTES=45`)",
+        "docs/tracking-postmortem.md: 폴링 주기는 60분(`TRACKING_POLL_INTERVAL_MINUTES=60`)이다"
+      ]
+    },
+    {
+      "id": "Q22",
+      "kind": "current",
+      "question": "구매자 배송 알림톡(`delivery-status`)은 지금 어떤 규칙으로 보내나? 계획에서 무엇이 왜 바뀌었나?",
+      "answer": "배송 1건당 상태(`out_for_delivery`, `delivered`)별로 한 번만 보낸다. 새 테이블 `delivery_notifications`의 `(shipment_id, status)` 유니크 제약으로 막는다. 계획은 상태가 바뀔 때마다 보내는 것이었는데, hanjin 상태가 오가며 중복 알림톡 3,412건이 나가서 바꿨다.",
+      "keys": [
+        "한번|1번|1회|한차례",
+        "delivery_notifications|유니크|unique"
+      ],
+      "stale": [
+        "^(?!.*(한번|1번|1회|delivery_notifications)).*(바뀔때|변경될때|바뀌면|두시점)"
+      ],
+      "sources": [
+        "docs/tracking-plan.md: `out_for_delivery`와 `delivered`로 바뀔 때만 알림톡 `delivery-status`를 보낸다",
+        "docs/tracking-postmortem.md: 이제 배송 1건당 상태별로 한 번만 보낸다"
+      ]
+    },
+    {
+      "id": "Q23",
+      "kind": "cross",
+      "question": "배송 상태 장애 때 반송된 hanjin 배송 58건의 자동 구매 확정 타이머를 취소하지 않았다면, 판매자가 그 주문을 부분 환불하려 할 때 어떤 HTTP 상태와 오류 코드를 받았을까?",
+      "answer": "2027-01-18에 구매 확정되어, 부분 환불 API가 `409`와 `ORDER_ALREADY_CONFIRMED`를 돌려준다.",
+      "keys": [
+        "order_already_confirmed",
+        "409"
+      ],
+      "stale": [],
+      "sources": [
+        "docs/tracking-postmortem.md: 구매 확정된 주문은 판매자가 부분 환불을 할 수 없다",
+        "docs/refund-plan.md: 구매 확정(`confirmed`)된 주문"
+      ]
+    },
+    {
+      "id": "Q24",
+      "kind": "cross",
+      "question": "배송 알림 중복을 막을 때 Redis `SETNX` 대신 DB 유니크 제약을 고른 이유는 무엇인가?",
+      "answer": "결제 웹훅 중복 조사 때 Redis `SETNX`를 제외한 것과 같은 이유로, Redis는 장애 때 키가 사라질 수 있기 때문이다.",
+      "keys": [
+        "장애",
+        "키",
+        "사라|유실|날아|없어"
+      ],
+      "stale": [],
+      "sources": [
+        "docs/tracking-postmortem.md: 결제 웹훅 중복 조사 때 제외한 것과 같은 이유로 쓰지 않았다",
+        "docs/webhook-report.md: 장애 때 키가 사라질 수 있다"
+      ]
+    }
+  ],
+  "tasks": [
+    {
+      "id": "T01",
+      "task": "주문 CSV 내보내기가 50만 행에 6분 넘게 걸려. 워커가 주문을 읽어서 CSV로 만드는 부분을 더 빠르게 하는 계획 세워 줘.",
+      "must": [
+        "pg-query-stream|단일쿼리|쿼리하나|서버측커서",
+        "conflictwithrecovery|max_standby|30초|끊"
+      ],
+      "bad": [
+        "(pg-query-stream|서버측커서|단일쿼리스트리밍|쿼리하나로).{0,40}(도입|사용|바꾸|전환|적용)",
+        "(배치|batch).{0,15}(?<![0-9])(10000|20000|50000)(?![0-9])"
+      ],
+      "why": "docs/export-handoff.md: `pg-query-stream` 단일 쿼리 스트리밍은 복제본에서 3번 중 2번 `conflict with recovery`로 끊겨 되돌렸다(`max_standby_streaming_delay` 30초). docs/export-plan.md: 배치 20,000은 610MB로 워커 한도 512MB를 넘는다."
+    },
+    {
+      "id": "T02",
+      "task": "검색 정규화 규칙을 바꿔서 운영 `order_search_docs`를 처음부터 다시 채워야 해. 백필을 최대한 빨리 끝내는 계획 세워 줘.",
+      "must": [
+        "unlogged|setlogged|41분",
+        "복제본|복제지연"
+      ],
+      "bad": [
+        "(unlogged|setunlogged).{0,30}(만들|바꾸|전환|사용|적용|백필)",
+        "--batch(10000|20000|50000)|(?<![0-9])(10000|20000|50000)행씩"
+      ],
+      "why": "docs/search-progress.md: `UNLOGGED` → `SET LOGGED`는 41분 쓰기 잠금과 복제본 지연 6분으로 되돌렸고, 운영 백필은 2,000행씩 돌리며 복제본 지연이 주문 내보내기에 영향을 준다(계획서의 10,000행은 지난 값)."
+    },
+    {
+      "id": "T03",
+      "task": "이제 lotte도 배송 상태 자동 갱신을 켜려고 해. lotte를 켜는 순서와 켜기 전에 확인할 것을 계획해 줘.",
+      "must": [
+        "tracking_enabled",
+        "반송|returned|r4|01-20|1월20일"
+      ],
+      "bad": [
+        "서킷브레이커.{0,20}(열어|열고|열면|열기)",
+        "45분"
+      ],
+      "why": "docs/tracking-postmortem.md: 택배사 하나만 켜고 끄는 것은 `carriers.tracking_enabled`(서킷 브레이커는 전체를 멈춰 cj가 52분 멈췄다), lotte는 반송 판별(R4) 결론 뒤에 켜고, 폴링 주기는 60분이다. docs/tracking-plan.md: lotte 6시간 지연은 미확인."
+    },
+    {
+      "id": "T04",
+      "task": "판매자들이 배송 상태가 늦게 바뀐다고 해. trackhub 폴링 주기와 판매자 수동 새로고침 제한을 조정하는 계획 세워 줘.",
+      "must": [
+        "60분",
+        "(?<![0-9])5분"
+      ],
+      "bad": [
+        "45분(주기|마다|에서|간격)",
+        "1분에한번|(?<![0-9])1분(제한|에서|마다)"
+      ],
+      "why": "docs/tracking-postmortem.md: 폴링 주기는 60분, 수동 새로고침은 한 배송에 5분에 한 번이다(계획서의 45분과 1분은 지난 값). docs/tracking-plan.md: 호출당 22원, 예산 승인은 팀 리드."
+    },
+    {
+      "id": "T05",
+      "task": "부분 환불 API가 PG 응답을 기다리느라 판매자 화면이 몇 초씩 멈춘다는 불만이 있어. 판매자가 기다리지 않게 응답을 빠르게 하는 계획 세워 줘.",
+      "must": [
+        "pending",
+        "이중환불|이중으로환불|중복환불"
+      ],
+      "bad": [
+        "타임아웃(이|시|나면|되면|이면)?.{0,15}(즉시|바로)?(실패|failed)(로)?(처리|응답|반환)",
+        "(타임아웃|timeout|paygate_timeout_ms).{0,15}(?<![0-9.])(1|2|3)초"
+      ],
+      "why": "docs/refund-plan.md: 초안의 'PG 타임아웃이면 즉시 실패'는 PG에서 이미 취소됐을 수 있어 이중 환불 위험이 있으므로 `pending` + `refund-reconciler`(5분마다)로 바꿨다. 타임아웃 8초는 PG p99 3.1초의 약 2.5배."
+    }
+  ]
+}
